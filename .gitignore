@@ -2,3 +2,4 @@
 .env
 *.db
 data/.gitkeep
+__pycache__/

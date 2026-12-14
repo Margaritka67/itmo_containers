@@ -1,11 +1,9 @@
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
 from html import escape
-from pathlib import Path
 
-import aiosqlite
+import asyncpg
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
@@ -16,8 +14,8 @@ load_dotenv()
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-astra").strip()
-DATABASE_PATH = os.getenv("DATABASE_PATH", "/app/data/bot.db")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 HISTORY_LIMIT = int(os.getenv("HISTORY_LIMIT", "8"))
 
 SYSTEM_INSTRUCTIONS = """
@@ -40,60 +38,59 @@ if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN is not set. Copy .env.example to .env and configure it.")
 if not OPENAI_API_KEY:
     raise RuntimeError("OPENAI_API_KEY is not set. Copy .env.example to .env and configure it.")
-
-Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL is not set.")
 
 openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY)
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
-
-
-async def init_database() -> None:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chat_id INTEGER NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_messages_chat_id_id ON messages(chat_id, id)"
-        )
-        await db.commit()
+db_pool: asyncpg.Pool | None = None
 
 
 async def save_message(chat_id: int, role: str, content: str) -> None:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute(
-            "INSERT INTO messages(chat_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-            (chat_id, role, content, datetime.now(timezone.utc).isoformat()),
-        )
-        await db.commit()
+    assert db_pool is not None
+
+    await db_pool.execute(
+        """
+        INSERT INTO messages (chat_id, role, content)
+        VALUES ($1, $2, $3)
+        """,
+        chat_id,
+        role,
+        content,
+    )
 
 
 async def get_history(chat_id: int) -> list[dict[str, str]]:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        cursor = await db.execute(
-            """
-            SELECT role, content FROM messages
-            WHERE chat_id = ?
-            ORDER BY id DESC LIMIT ?
-            """,
-            (chat_id, HISTORY_LIMIT),
-        )
-        rows = await cursor.fetchall()
+    assert db_pool is not None
 
-    rows.reverse()
-    return [{"role": role, "content": content} for role, content in rows]
+    rows = await db_pool.fetch(
+        """
+        SELECT role, content
+        FROM messages
+        WHERE chat_id = $1
+        ORDER BY id DESC
+        LIMIT $2
+        """,
+        chat_id,
+        HISTORY_LIMIT,
+    )
+
+    rows = list(reversed(rows))
+
+    return [
+        {"role": row["role"], "content": row["content"]}
+        for row in rows
+    ]
 
 
 async def clear_history(chat_id: int) -> None:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
-        await db.commit()
+    assert db_pool is not None
+
+    await db_pool.execute(
+        "DELETE FROM messages WHERE chat_id = $1",
+        chat_id,
+    )
 
 
 def extract_sources(response) -> list[tuple[str, str]]:
@@ -193,13 +190,25 @@ async def text_handler(message: Message) -> None:
 
 
 async def main() -> None:
-    await init_database()
+    global db_pool
+
+    db_pool = await asyncpg.create_pool(
+        DATABASE_URL,
+        min_size=1,
+        max_size=5,
+    )
+
+    logger.info("Connected to PostgreSQL")
     logger.info("Starting bot with model %s", OPENAI_MODEL)
+
     try:
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
         await openai_client.close()
+
+        if db_pool is not None:
+            await db_pool.close()
 
 
 if __name__ == "__main__":
