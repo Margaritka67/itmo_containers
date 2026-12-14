@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && chown -R app:app /app
 
 # Copy only application code and assign ownership to the app user.
-COPY --chown=app:app bot.py .
+COPY --chown=app:app bot.py init_db.py .
 
 USER 10001:10001
 
