@@ -1,0 +1,25 @@
+# Pin the Python minor version and use a smaller Debian-based image.
+FROM python:3.12.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Copy dependencies first to benefit from Docker layer caching.
+COPY requirements.txt .
+
+# Install without pip's download cache and create an unprivileged user.
+RUN pip install --no-cache-dir -r requirements.txt \
+    && groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /home/app app \
+    && mkdir -p /app/data \
+    && chown -R app:app /app
+
+# Copy only application code and assign ownership to the app user.
+COPY --chown=app:app bot.py .
+
+USER 10001:10001
+
+# Exec form: Python receives container stop signals directly.
+CMD ["python", "bot.py"]

@@ -1,0 +1,19 @@
+# BAD PRACTICE 1: floating tag; the base image can change unexpectedly.
+#FROM python:latest
+
+# BAD PRACTICE 1.1: floating tag; patch version is not pinned.
+# BAD PRACTICE 1.2: full image is larger than the slim variant.
+FROM python:3.12
+
+WORKDIR /app
+
+# BAD PRACTICE 2: copying the whole project invalidates dependency cache
+# whenever any source/data file changes.
+COPY . .
+
+# BAD PRACTICE 3: pip download cache is kept in an image layer.
+RUN pip install -r requirements.txt
+
+# BAD PRACTICE 4: no USER instruction; the bot runs as root.
+# BAD PRACTICE 5: shell-form CMD does not make the Python process PID 1.
+CMD python bot.py
