@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bot
+  template:
+    metadata:
+      labels:
+        app: bot
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      initContainers:
+        - name: db-init
+          image: ai-knowledge-bot:lab4
+          imagePullPolicy: Never
+          command: [python, init_db.py]
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef: {name: bot-config, key: POSTGRES_DB}
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef: {name: bot-config, key: POSTGRES_USER}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: bot-secrets, key: POSTGRES_PASSWORD}
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      containers:
+        - name: bot
+          image: ai-knowledge-bot:lab4
+          imagePullPolicy: Never
+          command: [python, -m, health, run]
+          envFrom:
+            - configMapRef:
+                name: bot-config
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef: {name: bot-config, key: POSTGRES_DB}
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef: {name: bot-config, key: POSTGRES_USER}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: bot-secrets, key: POSTGRES_PASSWORD}
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef: {name: bot-secrets, key: TELEGRAM_BOT_TOKEN}
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef: {name: bot-secrets, key: OPENAI_API_KEY}
+            - name: PYTHONPATH
+              value: /app:/opt/lab4
+          startupProbe:
+            exec:
+              command: [python, -m, health, live]
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            exec:
+              command: [python, -m, health, ready]
+            timeoutSeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: [python, -m, health, live]
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext: *restricted
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 384Mi}
+          volumeMounts:
+            - name: bot-health
+              mountPath: /opt/lab4
+              readOnly: true
+      volumes:
+        - name: bot-health
+          configMap:
+            name: bot-health

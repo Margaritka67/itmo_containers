@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: containers-lab4
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ai-knowledge-bot
+      app.kubernetes.io/managed-by: kustomize
+    includeTemplates: true
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - bot.yaml
+configMapGenerator:
+  - name: bot-config
+    literals:
+      - POSTGRES_DB=knowledge
+      - POSTGRES_USER=knowledge
+      - OPENAI_MODEL=gpt-4o-mini
+      - HISTORY_LIMIT=8
+  - name: bot-health
+    files:
+      - health.py
+secretGenerator:
+  - name: bot-secrets
+    envs:
+      - secrets.env
