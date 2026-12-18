@@ -1,45 +1,26 @@
 # Лабораторная работа №4. Telegram-бот в Kubernetes
 
-Перенесли в Kubernetes бота из LR 2. Бот отвечает на вопросы в Telegram и сохраняет диалоги в PostgreSQL. Для проверки использовали Minikube и бесплатный тариф Groq (также есть опция использовать OpenAI API).
+Перенесли бота из ЛР 2 в Minikube. Бот отвечает в Telegram, PostgreSQL хранит переписку.
 
-## Как устроено приложение
+## Манифесты
 
-В пространстве имён `containers-lab4` два Deployment: `bot` и `postgres`. Бот подключается к базе через внутренний Service `postgres` на порту `5432`. Когда под PostgreSQL пересоздаётся, новый под подключает тот же том через PVC `pgdata`, поэтому история переписки сохраняется.
-
-Сначала `db-init` ждёт, пока база станет доступна, и запускает `init_db.py`, который создаёт таблицу сообщений и индекс. После этого стартует бот. Оба контейнера используют образ `ai-knowledge-bot:lab4`, собранный из `Dockerfile.good`.
-
-| Компонент | ConfigMap | Secret |
-|---|---|---|
-| Бот и `db-init` | `bot-config` | `bot-secrets` |
-| PostgreSQL | `postgres-config` | `postgres-secrets` |
-
-Настройки подключаем через `envFrom`. Путь к данным PostgreSQL (`PGDATA`) указан в `postgres-config`, а общие метки `app.kubernetes.io/part-of=ai-knowledge-bot` и `app.kubernetes.io/managed-by=kustomize` — в `kustomization.yaml`.
-
-Для PostgreSQL используем `pg_isready`. У бота liveness проверяет, не завис ли процесс, а readiness — ещё и доступна ли таблица `messages`. Если база недоступна, readiness не проходит, но бот из-за этого не перезапускается. Работу Telegram и API модели проверяем отдельно: отправляем боту вопрос и смотрим, приходит ли ответ.
+- В `containers-lab4` два Deployment: `bot` и `postgres`. Бот подключается к базе через Service `postgres:5432`, данные хранятся на PVC `pgdata`.
+- Перед запуском бота `db-init` создаёт таблицу `messages` и индекс. Бот и `db-init` используют образ из `Dockerfile.good`.
+- У бота и базы отдельные ConfigMap и Secret, подключённые через `envFrom`. `PGDATA` задан в `postgres-config`, общие метки — в [`kustomization.yaml`](k8s/kustomization.yaml).
+- PostgreSQL проверяем через `pg_isready`. У бота liveness проверяет работу процесса, readiness — ещё и доступ к `messages`.
 
 ## Запуск
 
-Откройте Docker Desktop и выполните команды в PowerShell из корня репозитория. Можно использовать профиль Minikube из LR 3. Если его ещё нет, первая команда создаст его.
+Запустите Docker Desktop. Команды ниже выполняются в PowerShell из корня репозитория.
+
+1. Скопируйте `lab4/k8s/secrets.env.example` в `lab4/k8s/secrets.env`. Заполните `TELEGRAM_BOT_TOKEN`, `POSTGRES_PASSWORD` и `GROQ_API_KEY` (или `OPENAI_API_KEY`).
+2. Скопируйте `lab4/k8s/postgres.env.example` в `lab4/k8s/postgres.env` и укажите тот же `POSTGRES_PASSWORD`. Для существующей базы используйте прежний пароль.
+
 
 ```powershell
 minikube start -p containers-lab3 --driver=docker --cpus=2 --memory=4096
 docker build -f Dockerfile.good -t ai-knowledge-bot:lab4 .
 minikube -p containers-lab3 image load ai-knowledge-bot:lab4
-```
-
-Скопируйте шаблон настроек для бота:
-
-```powershell
-Copy-Item lab4/k8s/secrets.env.example lab4/k8s/secrets.env
-```
-
-В `lab4/k8s/secrets.env` заполните `TELEGRAM_BOT_TOKEN`, `POSTGRES_PASSWORD` и ключ API желаемой LLM.
-
-Скопируйте тот же пароль в отдельный файл для PostgreSQL.
-
-Примените манифесты и дождитесь запуска базы и бота:
-
-```powershell
 kubectl --context containers-lab3 apply -k lab4/k8s
 kubectl --context containers-lab3 -n containers-lab4 rollout status deployment/postgres --timeout=3m
 kubectl --context containers-lab3 -n containers-lab4 rollout status deployment/bot --timeout=5m
@@ -50,8 +31,6 @@ kubectl --context containers-lab3 -n containers-lab4 rollout status deployment/b
 ```powershell
 kubectl --context containers-lab3 -n containers-lab4 get deploy,pods,svc,pvc
 ```
-
-При проверке у обоих Deployment было по одной готовой реплике. Оба пода работали без перезапусков, PVC `pgdata` получил статус `Bound`.
 
 ```text
 NAME                       READY   UP-TO-DATE   AVAILABLE   AGE
@@ -69,36 +48,8 @@ NAME                           STATUS   VOLUME                                  
 persistentvolumeclaim/pgdata   Bound    pvc-3837ed3c-4e29-493c-bdc3-c50f9f1a9f3c   1Gi        RWO            standard       <unset>                 5h1m
 ```
 
-Пример вопроса боту в телеграме:
+Ответ бота через Groq (`openai/gpt-oss-20b`):
 
-![Тестовый вопрос и ответ бота в Telegram](screenshots/telegram.jpg)
+![Вопрос и ответ в Telegram](screenshots/telegram.jpg)
 
-После ответа в таблице `messages` появились две строки: вопрос с ролью `user` и ответ с ролью `assistant`. Чтобы проверить запись своего диалога, можно выполнить:
-
-```powershell
-kubectl --context containers-lab3 -n containers-lab4 exec deployment/postgres -- psql -U knowledge -d knowledge -c "SELECT role, COUNT(*) FROM messages GROUP BY role;"
-```
-
-### Перезапуск базы
-
-Пересоздание под PostgreSQL без удаления PVC:
-
-```powershell
-kubectl --context containers-lab3 -n containers-lab4 rollout restart deployment/postgres
-kubectl --context containers-lab3 -n containers-lab4 rollout status deployment/postgres --timeout=3m
-kubectl --context containers-lab3 -n containers-lab4 exec deployment/postgres -- psql -U knowledge -d knowledge -c "SELECT role, COUNT(*) FROM messages GROUP BY role;"
-```
-
-Под меняется, PVC остается тем же. После перезапуска и вопрос, и ответ из теста сохранились с теми же идентификаторами и текстом.
-
-```sql
-SELECT id, role FROM messages WHERE id IN (1, 2) ORDER BY id;
-```
-
-```text
- id |   role
-----+-----------
-  1 | user
-  2 | assistant
-(2 rows)
-```
+Пересоздали под командой `kubectl --context containers-lab3 -n containers-lab4 rollout restart deployment/postgres` -- PVC не изменился. В `messages` остались оба сообщения тестового диалога с прежним текстом: `1 | user` и `2 | assistant`.
