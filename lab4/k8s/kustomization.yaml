@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: containers-lab4
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ai-knowledge-bot
+      app.kubernetes.io/managed-by: kustomize
+    includeTemplates: true
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - bot.yaml
+configMapGenerator:
+  - name: postgres-config
+    literals:
+      - POSTGRES_DB=knowledge
+      - POSTGRES_USER=knowledge
+      - PGDATA=/var/lib/postgresql/data/pgdata
+  - name: bot-config
+    literals:
+      - POSTGRES_DB=knowledge
+      - POSTGRES_USER=knowledge
+      - POSTGRES_HOST=postgres
+      - OPENAI_MODEL=gpt-4o-mini
+      - GROQ_MODEL=openai/gpt-oss-20b
+      - HISTORY_LIMIT=8
+  - name: bot-health
+    files:
+      - health.py
+secretGenerator:
+  - name: postgres-secrets
+    envs:
+      - postgres.env
+  - name: bot-secrets
+    envs:
+      - secrets.env
