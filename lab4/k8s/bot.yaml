@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bot
+  template:
+    metadata:
+      labels:
+        app: bot
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      initContainers:
+        - name: db-init
+          image: ai-knowledge-bot:lab4
+          imagePullPolicy: Never
+          command: [python, -m, health, init]
+          envFrom:
+            - configMapRef:
+                name: bot-config
+            - secretRef:
+                name: bot-secrets
+          workingDir: /opt/lab4
+          volumeMounts:
+            - name: bot-health
+              mountPath: /opt/lab4
+              readOnly: true
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      containers:
+        - name: bot
+          image: ai-knowledge-bot:lab4
+          imagePullPolicy: Never
+          command: [python, -m, health, run]
+          envFrom:
+            - configMapRef:
+                name: bot-config
+            - secretRef:
+                name: bot-secrets
+          workingDir: /opt/lab4
+          startupProbe:
+            timeoutSeconds: 8
+            exec:
+              command: [python, -m, health, live]
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            timeoutSeconds: 8
+            exec:
+              command: [python, -m, health, ready]
+            periodSeconds: 10
+          livenessProbe:
+            timeoutSeconds: 8
+            exec:
+              command: [python, -m, health, live]
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext: *restricted
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 384Mi}
+          volumeMounts:
+            - name: bot-health
+              mountPath: /opt/lab4
+              readOnly: true
+      volumes:
+        - name: bot-health
+          configMap:
+            name: bot-health
