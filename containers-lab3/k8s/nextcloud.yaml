@@ -6,6 +6,7 @@ data:
   NEXTCLOUD_UPDATE: "1"
   ALLOW_EMPTY_PASSWORD: "no"
   POSTGRES_HOST: postgres-service
+  POSTGRES_DB: nextcloud
   NEXTCLOUD_TRUSTED_DOMAINS: "localhost 127.0.0.1"
   NEXTCLOUD_ADMIN_USER: labadmin
 ---
@@ -62,10 +63,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: nextcloud-configmap
-            - configMapRef:
-                name: postgres-configmap
-            - secretRef:
-                name: postgres-secret
             - secretRef:
                 name: nextcloud-secret
           startupProbe:
