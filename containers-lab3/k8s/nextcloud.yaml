@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nextcloud-configmap
+data:
+  NEXTCLOUD_UPDATE: "1"
+  ALLOW_EMPTY_PASSWORD: "no"
+  POSTGRES_HOST: postgres-service
+  POSTGRES_DB: nextcloud
+  NEXTCLOUD_TRUSTED_DOMAINS: "localhost 127.0.0.1"
+  NEXTCLOUD_ADMIN_USER: labadmin
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nextcloud
+spec:
+  type: ClusterIP
+  selector:
+    app: nextcloud
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nextcloud
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nextcloud
+  template:
+    metadata:
+      labels:
+        app: nextcloud
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: postgres:14
+          command:
+            - sh
+            - -ec
+            - |
+              until pg_isready -h postgres-service -p 5432; do
+                sleep 2
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      containers:
+        - name: nextcloud
+          image: nextcloud:stable-apache
+          ports:
+            - name: http
+              containerPort: 80
+          envFrom:
+            - configMapRef:
+                name: nextcloud-configmap
+            - secretRef:
+                name: nextcloud-secret
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 72
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - php
+                - -r
+                - |
+                  $ctx = stream_context_create(['http' => ['timeout' => 2]]);
+                  $body = @file_get_contents('http://127.0.0.1/status.php', false, $ctx);
+                  $status = is_string($body) ? json_decode($body, true) : null;
+                  if (($status['installed'] ?? false) !== true
+                      || ($status['maintenance'] ?? true) !== false
+                      || ($status['needsDbUpgrade'] ?? true) !== false) {
+                    exit(1);
+                  }
+                  try {
+                    $CONFIG = [];
+                    require '/var/www/html/config/config.php';
+                    $prefix = $CONFIG['dbtableprefix'] ?? 'oc_';
+                    if (!is_string($prefix) || !preg_match('/\A[A-Za-z0-9_]*\z/', $prefix)) {
+                      exit(1);
+                    }
+                    $dsn = 'pgsql:host=' . getenv('POSTGRES_HOST')
+                      . ';port=5432;dbname=' . getenv('POSTGRES_DB') . ';connect_timeout=2';
+                    $db = new PDO($dsn, getenv('POSTGRES_USER'), getenv('POSTGRES_PASSWORD'), [
+                      PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    ]);
+                    $db->exec("SET statement_timeout = '1500ms'");
+                    $row = $db->query('SELECT 1 FROM "' . $prefix . 'appconfig" LIMIT 1')->fetchColumn();
+                    exit($row === false ? 1 : 0);
+                  } catch (Throwable $e) {
+                    exit(1);
+                  }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          volumeMounts:
+            - name: nextcloud-html
+              mountPath: /var/www/html
+      volumes:
+        - name: nextcloud-html
+          emptyDir: {}
