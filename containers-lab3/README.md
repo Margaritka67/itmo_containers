@@ -2,7 +2,7 @@
 
 Разворачиваем Nextcloud и PostgreSQL в локальном кластере Minikube. В манифестах есть три доработки:
 
-- `POSTGRES_USER` и `POSTGRES_PASSWORD` берутся из общего Secret. Пароль администратора Nextcloud хранится в отдельном Secret. Kustomize создаёт оба объекта из локальных файлов с паролями.
+- У PostgreSQL и Nextcloud свои ConfigMap и Secret. Kustomize создаёт Secret PostgreSQL из `postgres.env`, а Secret Nextcloud из `nextcloud.env`. В Secret Nextcloud хранятся данные для входа в базу и пароль администратора.
 - Настройки Nextcloud вынесли в ConfigMap. Приложение подключается к базе через сервис `postgres-service`. Init-контейнер ждёт, пока PostgreSQL начнёт принимать подключения, и только после этого запускается Nextcloud.
 - Startup-проба даёт Apache время на запуск. Liveness-проба проверяет, что Apache принимает соединения. Readiness-проба проверяет `/status.php` и возможность прочитать таблицу `appconfig` с учётными данными приложения.
 
@@ -16,7 +16,7 @@ Copy-Item k8s/postgres.env.example k8s/postgres.env
 Copy-Item k8s/nextcloud.env.example k8s/nextcloud.env
 ```
 
-Задайте разные пароли в двух созданных файлах. Файлы с паролями в Git не добавляйте.
+Укажите одинаковые `POSTGRES_USER` и `POSTGRES_PASSWORD` в обоих файлах, чтобы Nextcloud мог подключиться к базе. Для `NEXTCLOUD_ADMIN_PASSWORD` задайте отдельный пароль. Файлы с паролями в Git не добавляйте.
 
 ```powershell
 kubectl --context containers-lab3 apply -k k8s
@@ -35,7 +35,7 @@ kubectl --context containers-lab3 -n containers-lab3 port-forward svc/nextcloud 
 
 ![Панель Nextcloud после входа](screenshots/nextcloud-dashboard.jpg)
 
-Обновлённые манифесты проверили командой `kubectl apply --dry-run=server` без повторного развёртывания. На скриншотах показан первый запуск.
+На скриншотах показан первый запуск. После разделения конфигурации проверили сборку командой `kubectl kustomize k8s` без повторного развёртывания.
 
 ## Контрольные вопросы
 
